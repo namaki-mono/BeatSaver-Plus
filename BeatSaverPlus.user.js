@@ -4,7 +4,7 @@
 // @version      1.0.0
 // @description  A modern redesign of the entire BeatSaver website.
 // @author       namaki mono
-// @match        https://beatsaver.com/*
+// @match        https://*.beatsaver.com/*
 // @grant        GM_addStyle
 // @run-at       document-end
 // @homepageURL  https://github.com/namaki-mono/BeatSaver-Plus
