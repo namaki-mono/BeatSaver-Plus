@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BeatSaver Plus
 // @namespace    https://github.com/namaki-mono
-// @version      1.0.0
+// @version      1.0.1
 // @description  A modern redesign of the entire BeatSaver website.
 // @author       namaki mono
 // @match        https://*.beatsaver.com/*
