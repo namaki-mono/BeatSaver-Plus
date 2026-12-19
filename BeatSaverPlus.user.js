@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BeatSaver Plus
 // @namespace    https://github.com/namaki-mono
-// @version      1.0.2
+// @version      1.0.3
 // @description  A modern redesign of the entire BeatSaver website.
 // @author       namaki mono
 // @match        https://beatsaver.com/*
@@ -1419,6 +1419,68 @@
     return h('span', { className: 'bsp-copy' }, button, tip);
   }
 
+  const avatar = (user, size) =>
+    user.avatar ? h('img', { className: 'bsp-map-avatar', src: user.avatar, alt: '', width: size, height: size }) : '';
+
+  /**
+   * "mapped by" line. Up to MAPPERS_SHOWN mappers are listed in full, each with their avatar; a bigger
+   * collab shows the first few as an overlapping avatar stack and names, and "& N others" opens the full list.
+   */
+  const MAPPERS_SHOWN = 4;
+  function renderMappers(mappers, levelAuthorName) {
+    const author = levelAuthorName ? h('span', { className: 'bsp-muted' }, ` (${levelAuthorName})`) : '';
+    // A comma stays attached to the name before it
+    const named = (list, last) =>
+      list.flatMap((user, i) => [
+        i > 0 && i === last ? '&' : '',
+        h('span', { className: 'bsp-map-mapper' }, avatar(user, 32), userLink(user), i < last - 1 ? ',' : ''),
+      ]);
+
+    if (mappers.length <= MAPPERS_SHOWN) {
+      return h('p', { className: 'bsp-map-mappers' }, 'mapped by', ...named(mappers, mappers.length - 1), author);
+    }
+
+    const lead = mappers.slice(0, MAPPERS_SHOWN - 1);
+    const rest = mappers.length - lead.length;
+    const stack = h(
+      'span',
+      { className: 'bsp-map-stack' },
+      ...lead.map((user) => routeLink(`/profile/${user.id}`, { title: user.name, 'aria-label': user.name }, avatar(user, 32))),
+      h('span', { className: 'bsp-map-stack-more', 'aria-hidden': 'true' }, `+${rest}`),
+    );
+    const list = h(
+      'ul',
+      { className: 'bsp-map-crew', id: 'bsp-map-crew', hidden: true, 'aria-label': `All ${mappers.length} mappers` },
+      ...mappers.map((user) => h('li', {}, avatar(user, 24), userLink(user))),
+    );
+    const toggle = h(
+      'button',
+      {
+        type: 'button',
+        className: 'bsp-map-crew-toggle',
+        'aria-expanded': 'false',
+        'aria-controls': list.id,
+        onclick: () => {
+          list.hidden = !list.hidden;
+          toggle.setAttribute('aria-expanded', String(!list.hidden));
+        },
+      },
+      `${rest} others`,
+      icon('chevron-down'),
+    );
+    const line = h(
+      'p',
+      { className: 'bsp-map-mappers' },
+      'mapped by',
+      stack,
+      ...lead.map((user, i) => h('span', { className: 'bsp-map-mapper' }, userLink(user), i < lead.length - 1 ? ',' : '')),
+      '&',
+      toggle,
+      author,
+    );
+    return h('div', { className: 'bsp-map-credits' }, line, list);
+  }
+
   function renderMapInfo(map, siteInfo) {
     const meta = map.metadata ?? {};
     const stats = map.stats ?? {};
@@ -1455,15 +1517,7 @@
     const expected = [meta.songAuthorName, meta.songName].filter(Boolean).join(' - ');
     const caption = map.name && norm(map.name) !== norm(expected) && norm(map.name) !== norm(`${expected} ${meta.songSubName ?? ''}`);
 
-    const mappers = [map.uploader, ...(map.collaborators ?? [])].filter(Boolean);
-    const mapperLine = h(
-      'p',
-      { className: 'bsp-map-mappers' },
-      map.uploader?.avatar ? h('img', { className: 'bsp-map-avatar', src: map.uploader.avatar, alt: '', width: 32, height: 32 }) : '',
-      'mapped by ',
-      ...mappers.flatMap((user, i) => [i ? (i === mappers.length - 1 ? ' & ' : ', ') : '', userLink(user)]),
-      meta.levelAuthorName ? h('span', { className: 'bsp-muted' }, ` (${meta.levelAuthorName})`) : '',
-    );
+    const mapperLine = renderMappers([map.uploader, ...(map.collaborators ?? [])].filter(Boolean), meta.levelAuthorName);
 
     const dates = [];
     if (map.uploaded) dates.push(h('span', {}, 'Uploaded ', time(map.uploaded)));
@@ -4774,10 +4828,15 @@ ${SITE.mapLayout} > .card.colored > .content > .card-header .link-buttons {
   margin-block-start: .375rem !important;
 }
 
+.bsp-map-mapper {
+  display: inline-flex;
+  align-items: center;
+}
+
 .bsp-map-avatar {
   inline-size: 32px;
   block-size: 32px;
-  margin-inline-end: .25rem;
+  margin-inline-end: .4rem;
   border-radius: 50%;
   object-fit: cover;
   box-shadow: 0 0 0 2px rgb(255 255 255 / .2);
@@ -4786,6 +4845,111 @@ ${SITE.mapLayout} > .card.colored > .content > .card-header .link-buttons {
 .bsp-map-user {
   color: var(--bsp-text);
   font-weight: 700;
+}
+
+/* Big collabs: overlapping avatars, then the names, then the "& N others" toggle for the full list */
+.bsp-map-stack {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-end: .25rem;
+
+  > * + * {
+    margin-inline-start: -10px;
+  }
+
+  .bsp-map-avatar {
+    display: block;
+    margin: 0;
+    box-shadow: 0 0 0 2px var(--bsp-profile-card-bg);
+  }
+}
+
+.bsp-map-stack-more {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 32px;
+  block-size: 32px;
+  padding-inline: .3rem;
+  border-radius: 16px;
+  background: var(--bsp-panel-bg);
+  box-shadow: 0 0 0 2px var(--bsp-profile-card-bg);
+  color: var(--bsp-text);
+  font-size: .75rem;
+  font-weight: 700;
+  text-shadow: none;
+}
+
+.bsp-map-crew-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: .3em;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--bsp-text);
+  font: inherit;
+  font-weight: 700;
+  text-shadow: inherit;
+  cursor: pointer;
+
+  &:hover {
+    text-decoration: underline;
+  }
+
+  > i {
+    font-size: .75em;
+    transition: transform .15s;
+  }
+
+  &[aria-expanded="true"] > i {
+    transform: rotate(180deg);
+  }
+}
+
+.bsp-map-credits {
+  display: flex;
+  flex-direction: column;
+  gap: .5rem;
+}
+
+.bsp-map-crew {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+  gap: .375rem .75rem;
+  max-block-size: 15rem;
+  margin: 0;
+  padding: .625rem .75rem;
+  overflow-y: auto;
+  list-style: none;
+  border-radius: var(--bsp-field-radius);
+  background: rgb(0 0 0 / .45);
+  scrollbar-width: thin;
+  scrollbar-color: var(--bsp-scrollbar-thumb) transparent;
+  font-size: .875rem;
+
+  &[hidden] {
+    display: none;
+  }
+
+  li {
+    display: flex;
+    align-items: center;
+    gap: .4rem;
+    min-inline-size: 0;
+  }
+
+  .bsp-map-avatar {
+    inline-size: 24px;
+    block-size: 24px;
+    margin: 0;
+    flex: none;
+  }
+
+  .bsp-map-user {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 .bsp-map-dates {
