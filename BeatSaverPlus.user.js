@@ -1,12 +1,14 @@
 // ==UserScript==
 // @name         BeatSaver Plus
 // @namespace    https://github.com/namaki-mono
-// @version      1.0.4
+// @version      1.0.5
 // @description  A modern redesign of the entire BeatSaver website.
 // @author       namaki mono
 // @match        https://beatsaver.com/*
 // @match        https://www.beatsaver.com/*
 // @grant        GM_addStyle
+// @grant        GM_xmlhttpRequest
+// @connect      api.beatleader.com
 // @run-at       document-end
 // @homepageURL  https://github.com/namaki-mono/BeatSaver-Plus
 // @updateURL    https://raw.githubusercontent.com/namaki-mono/BeatSaver-Plus/main/BeatSaverPlus.user.js
@@ -1037,8 +1039,52 @@
   // Leaderboards: the site's /api/scores proxy, one board per service
   const BOARDS = [
     { type: 'ScoreSaber', board: 'https://scoresaber.com/leaderboard/', player: 'https://scoresaber.com/u/' },
-    { type: 'BeatLeader', board: 'https://beatleader.com/leaderboard/global/', player: 'https://beatleader.com/u/' },
+    { type: 'BeatLeader', board: 'https://beatleader.com/leaderboard/global/', player: 'https://beatleader.com/u/', playerIds: beatLeaderIds },
   ];
+  const BOARD_PAGE_SIZE = 12; // scores per page of the proxy
+
+  /** GET JSON from another origin: the site's CSP blocks fetch, so this goes through the userscript manager. */
+  function crossOriginJson(url) {
+    return new Promise((resolve, reject) => {
+      if (typeof GM_xmlhttpRequest !== 'function') throw new Error('GM_xmlhttpRequest is unavailable');
+      GM_xmlhttpRequest({
+        method: 'GET',
+        url,
+        headers: { accept: 'application/json' },
+        anonymous: true, // no cookies
+        timeout: 15000,
+        onload: ({ status, responseText }) => {
+          if (status < 200 || status >= 300) {
+            reject(new Error(`HTTP ${status}`));
+            return;
+          }
+          try {
+            resolve(JSON.parse(responseText));
+          } catch (error) {
+            reject(error);
+          }
+        },
+        onerror: () => reject(new Error('Request failed')),
+        onabort: () => reject(new Error('Request aborted')),
+        ontimeout: () => reject(new Error('Request timed out')),
+      });
+    });
+  }
+
+  /**
+   * Player name -> ID for one page of a BeatLeader board: the site's proxy sends 0 for every BeatLeader ID.
+   * A name used twice on the page is left out, as it could link to the wrong player.
+   */
+  async function beatLeaderIds(uid, page) {
+    const data = await crossOriginJson(
+      `https://api.beatleader.com/leaderboard/${encodeURIComponent(uid)}?page=${page}&count=${BOARD_PAGE_SIZE}`,
+    );
+    const ids = new Map();
+    for (const { player, playerId } of data.scores ?? []) {
+      if (player?.name) ids.set(player.name, ids.has(player.name) ? null : playerId);
+    }
+    return ids;
+  }
   const DIFFICULTY_IDX = { easy: 1, normal: 3, hard: 5, expert: 7, expertplus: 9 };
 
   const MOD_FLAGS = [
@@ -1259,7 +1305,7 @@
    * markup, so its CSS (a scrolling body, column widths) applies. Loads the
    * first three pages, then the next one when its body is scrolled near the end.
    */
-  function leaderboard({ type, board, player }, hash) {
+  function leaderboard({ type, board, player, playerIds }, hash) {
     const heading = h('span', {}, type);
     const tbody = h('tbody');
     const el = h(
@@ -1293,6 +1339,22 @@
     const grade = (accuracy) =>
       accuracy > 0.9 ? 'text-info' : accuracy > 0.8 ? 'text-success' : accuracy > 0.7 ? '' : accuracy > 0.6 ? 'text-warning' : 'text-danger';
 
+    const playerLink = (id, name) => h('a', { href: `${player}${id}`, target: '_blank', rel: 'noopener', title: name }, name);
+
+    /** Links the names on a page of rows whose IDs the proxy didn't send. Without them, the names stay plain text. */
+    async function linkPlayers(uid, pageNumber, scores, pageRows) {
+      try {
+        const ids = await playerIds(uid, pageNumber);
+        scores.forEach(({ name }, i) => {
+          const id = ids.get(name);
+          // A name listed twice here is ambiguous too
+          if (id && scores.filter((s) => s.name === name).length === 1) pageRows[i].cells[1].replaceChildren(playerLink(id, name));
+        });
+      } catch (error) {
+        console.warn(`[BeatSaver Plus] ${type} player links:`, error);
+      }
+    }
+
     function row(score) {
       const accuracy = score.accuracy ?? (diff.maxScore ? score.score / diff.maxScore : 0);
       rows += 1;
@@ -1300,13 +1362,7 @@
         'tr',
         {},
         h('th', { scope: 'row' }, number.format(rows)),
-        h(
-          'td',
-          {},
-          score.playerId != null
-            ? h('a', { href: `${player}${score.playerId}`, target: '_blank', rel: 'noopener', title: score.name }, score.name)
-            : score.name,
-        ),
+        h('td', {}, Number(score.playerId) ? playerLink(score.playerId, score.name) : score.name),
         h('td', {}, number.format(score.score)),
         h('td', {}, score.mods?.length ? score.mods.join(', ') : '-'),
         h('td', { className: grade(accuracy) }, `${(accuracy * 100).toFixed(2)}%`),
@@ -1325,7 +1381,8 @@
       try {
         const response = await pageFetch(url, { signal: current.signal, credentials: 'same-origin', headers: { accept: 'application/json' } });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = await response.json();
+        // Player IDs are numbers too big for JavaScript, which would round them: read them as strings
+        const data = JSON.parse((await response.text()).replace(/("playerId"\s*:\s*)(\d+)/g, '$1"$2"'));
         if (controller !== current) return;
         controller = null;
         if (data.uid && !heading.querySelector('a')) {
@@ -1338,7 +1395,9 @@
           if (page === 1) status('No scores yet');
           return;
         }
-        tbody.append(...scores.map(row));
+        const pageRows = scores.map(row);
+        tbody.append(...pageRows);
+        if (playerIds && data.uid) linkPlayers(data.uid, page, scores, pageRows);
         // The header's last, empty column sits over the body's scrollbar: match its real width
         const scrollbar = tbody.offsetWidth - tbody.clientWidth;
         if (el.style.getPropertyValue('--bsp-scrollbar') !== `${scrollbar}px`) el.style.setProperty('--bsp-scrollbar', `${scrollbar}px`);
